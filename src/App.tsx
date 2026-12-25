@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowRight,
   LayoutGrid,
   Bookmark,
   ChevronDown,
@@ -118,7 +117,23 @@ function App() {
   const message = (e: unknown) =>
     setError(e instanceof Error ? e.message : "연결을 확인해 주세요.");
   useEffect(() => {
-    void update().catch(message);
+    const initial = new URLSearchParams(location.search).get("edit");
+    if (initial && /^[0-9a-f]{28}$/.test(initial)) {
+      setBusy("편집할 문서를 여는 중…");
+      void request<Doc[]>("/api/files")
+        .then((docs) => {
+          setFiles(docs);
+          const selected = docs.find((f) => f.id === initial);
+          if (selected) open(selected);
+          else
+            setError(
+              "이 문서를 찾을 수 없습니다. 최근 문서에서 파일을 선택하세요.",
+            );
+        })
+        .catch(message)
+        .finally(() => setBusy(""));
+      window.history.replaceState(null, "", location.pathname);
+    } else void update().catch(message);
     const poll = () => {
       request<Health>("/api/health")
         .then(setHealth)
@@ -142,9 +157,10 @@ function App() {
   }, [editor]);
   function open(d: Doc) {
     hide();
-    if (["doc", "ppt"].includes(d.ext)) {
-      setTarget(d);
-      setModal("legacy");
+    if (d.editableId) {
+      void request<Doc>("/api/files/" + d.editableId)
+        .then(setEditor)
+        .catch(message);
     } else setEditor(d);
   }
   async function upload(list: File[]) {
@@ -312,7 +328,8 @@ function App() {
             </section>
             <div className="privacy">
               <ShieldCheck />
-              원본은 그대로 두고 이 Mac에서 사본을 편집합니다.
+              원본을 보존하고 이 Mac에서 그림형 PPT의 글자를 자동으로
+              인식합니다.
             </div>
             <section className="library" aria-label="내 문서">
               <div className="row">
@@ -480,8 +497,9 @@ function App() {
           </h3>
           <p>
             DOCX, PPTX, HWP 5.x, HWPX를 지원합니다. DOC와 PPT는 최신 형식으로
-            변환합니다. 여러 개를 넣으면 첫 파일이 열리고 나머지는 최근 문서에
-            추가됩니다.
+            자동 변환합니다. 그림 한 장으로 된 슬라이드는 이 Mac에서 글자를
+            인식해 편집용 글상자를 만듭니다. 원본은 버전 기록에 남습니다. 여러
+            개를 넣으면 첫 파일이 열리고 나머지는 최근 문서에 추가됩니다.
           </p>
           <h3>
             <LayoutGrid />
@@ -514,27 +532,6 @@ function App() {
               글꼴 정보
             </a>
           </p>
-        </Modal>
-      )}
-      {modal === "legacy" && target && (
-        <Modal title="최신 형식으로 편집" close={hide}>
-          <p>
-            {target.name} 파일을 {target.ext.toUpperCase()}X로 변환합니다.
-            원본은 보존되며 일부 서식이 달라질 수 있습니다.
-          </p>
-          <div className="end">
-            <button onClick={hide}>취소</button>
-            <button
-              className="primary"
-              onClick={() => {
-                setEditor(target);
-                hide();
-              }}
-            >
-              변환 후 열기
-              <ArrowRight />
-            </button>
-          </div>
         </Modal>
       )}
       {modal === "delete" && target && (

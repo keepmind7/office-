@@ -1,5 +1,6 @@
 export type Doc = {
   id: string;
+  editableId?: string;
   name: string;
   source: string;
   ext: string;

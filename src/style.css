@@ -779,3 +779,29 @@ aside {
     animation: none !important;
   }
 }
+
+.picture-help {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 5px 18px 5px 24px;
+  background: #eff5ff;
+  color: #28416c;
+  line-height: 1.45;
+  font-size: 14px;
+  flex-wrap: wrap;
+}
+.picture-help .icon {
+  margin-left: auto;
+  min-height: 28px;
+  width: 28px;
+}
+@media (max-width: 700px) {
+  .picture-help {
+    gap: 6px;
+    padding: 8px 12px;
+  }
+  .picture-help span {
+    width: 100%;
+  }
+}

@@ -72,6 +72,9 @@ export default function Editor({
   const [fieldNames, setFieldNames] = useState<string[]>([]),
     [values, setValues] = useState<Record<string, string>>({});
   const [overview, setOverview] = useState<Doc | null>(null);
+  const [opening, setOpening] = useState("");
+  const [plain, setPlain] = useState(false);
+  const [notice, setNotice] = useState("");
   const [bridge, setBridge] = useState<Window | null>(null);
   const currentSlide = useRef(0);
   const officeOrigin = "http://" + location.hostname + ":4301";
@@ -133,10 +136,27 @@ export default function Editor({
     setBridge(null);
     window.addEventListener("message", onBridge);
     mount.addEventListener("fullscreenchange", endShow);
-    const watchdog = setTimeout(() => {
-      if (!disposed)
-        setFault("문서를 여는 데 시간이 걸립니다. 서버 상태를 확인해 주세요.");
-    }, 65000);
+    let monitor: number | undefined;
+    let watchdog: number | undefined;
+    let retryInit: number | undefined;
+    const armWatchdog = () => {
+      clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => {
+        if (!disposed)
+          setFault(
+            "문서를 여는 데 시간이 걸립니다. 서버 상태를 확인해 주세요.",
+          );
+      }, 90000);
+    };
+    armWatchdog();
+    setNotice("");
+    setOpening(
+      ["ppt", "doc"].includes(item.ext)
+        ? "최신 형식으로 변환 중…"
+        : item.ext === "pptx"
+          ? "슬라이드 확인 중…"
+          : "문서를 여는 중…",
+    );
     const ok = () => {
       clearTimeout(watchdog);
       if (!disposed) {
@@ -190,15 +210,56 @@ export default function Editor({
       } else {
         await loadOffice();
         if (disposed) return;
-        const config = await request<object>(base + "/open", "POST");
+        type State = { message: string; current?: number; total?: number };
+        const status = () => request<State>(base + "/recognition");
+        const ppt = item.ext.startsWith("ppt");
+        if (ppt && !plain) {
+          monitor = window.setInterval(() => {
+            void status()
+              .then((r) => {
+                if (disposed || monitor === undefined || !r.total) return;
+                armWatchdog();
+                setOpening(
+                  r.message + " · " + r.current + " / " + r.total + "장",
+                );
+              })
+              .catch(() => {});
+          }, 650);
+        }
+        const config = await request<object>(
+          base + "/open" + (plain ? "?plain=true" : ""),
+          "POST",
+        );
+        clearInterval(monitor);
+        monitor = undefined;
+        if (disposed) return;
+        armWatchdog();
+        setOpening(refresh ? "편집기를 다시 여는 중…" : "편집기를 여는 중…");
+        if (ppt && !plain) {
+          void status()
+            .then((r) => {
+              if (disposed || !r.message) return;
+              if (r.message.includes("완료")) setMessage(r.message);
+              else setNotice(r.message);
+            })
+            .catch(() => {});
+        }
         if (disposed) return;
         const el = document.createElement("div");
         el.id = "office-frame";
         mount.appendChild(el);
+        // Retry a stalled Office frame only before it has ever become interactive.
+        // The session and the recognized revision are reused on the next open.
+        if (!refresh) {
+          retryInit = window.setTimeout(() => {
+            if (!disposed && !dirty.current && !saving.current) setRefresh(1);
+          }, 30000);
+        }
         oo = new window.DocsAPI!.DocEditor(el.id, {
           ...config,
           events: {
             onDocumentReady: () => {
+              clearTimeout(retryInit);
               void request<Doc>(base)
                 .then((latest) => {
                   if (!disposed) {
@@ -217,6 +278,7 @@ export default function Editor({
               if (event.data && !disposed) changed(true);
             },
             onError: (e: { data: { errorCode: number } }) => {
+              clearTimeout(retryInit);
               if (!disposed)
                 setFault(
                   "편집기 오류 (" +
@@ -229,6 +291,9 @@ export default function Editor({
       }
     };
     void start().catch((err) => {
+      clearTimeout(retryInit);
+      clearInterval(monitor);
+      monitor = undefined;
       if (!disposed) {
         clearTimeout(watchdog);
         setFault(err.message);
@@ -245,7 +310,9 @@ export default function Editor({
       disposed = true;
       window.removeEventListener("message", onBridge);
       mount.removeEventListener("fullscreenchange", endShow);
+      clearTimeout(retryInit);
       clearTimeout(watchdog);
+      clearInterval(monitor);
       clearInterval(poll);
       window.removeEventListener("beforeunload", leave);
       studio.current = null;
@@ -391,7 +458,11 @@ export default function Editor({
               ? "저장 중…"
               : modified
                 ? "수정 중"
-                : message || doc.summary.join(" · ")}
+                : message ||
+                  (doc.name.endsWith("_글자편집용.pptx") ||
+                  doc.summary.some((x) => x.startsWith("그림 글자 인식"))
+                    ? "글자를 두 번 눌러 수정하세요 · " + doc.summary[0]
+                    : doc.summary.join(" · "))}
           </small>
         </div>
         <button
@@ -452,21 +523,47 @@ export default function Editor({
           <span>사본 다운로드</span>
         </button>
       </header>
+      {ready && notice && !modified && (
+        <div className="picture-help">
+          <span>{notice}</span>
+          <button
+            className="icon"
+            aria-label="안내 닫기"
+            onClick={() => setNotice("")}
+          >
+            <X />
+          </button>
+        </div>
+      )}
       {fault && (
         <div className="warning" role="alert">
           <TriangleAlert />
           {fault}
           <a href={download(doc, 0)}>원본 받기</a>
           {!ready ? (
-            <button
-              onClick={() => {
-                setFault("");
-                setRefresh(refresh + 1);
-              }}
-            >
-              <RotateCcw />
-              다시 열기
-            </button>
+            <>
+              {item.ext.startsWith("ppt") && !plain && (
+                <button
+                  onClick={() => {
+                    setFault("");
+                    setPlain(true);
+                    setRefresh(refresh + 1);
+                  }}
+                >
+                  글자 인식 없이 열기
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setFault("");
+                  setPlain(false);
+                  setRefresh(refresh + 1);
+                }}
+              >
+                <RotateCcw />
+                다시 열기
+              </button>
+            </>
           ) : (
             <>
               <button
@@ -513,7 +610,7 @@ export default function Editor({
         {(!ready || progress) && !fault && (
           <div className="loading" role="status">
             <LoaderCircle className="spin" />
-            {progress ? "파일에 기록하는 중…" : "문서를 여는 중…"}
+            {progress ? "파일에 기록하는 중…" : opening || "문서를 여는 중…"}
           </div>
         )}
       </div>

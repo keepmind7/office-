@@ -42,6 +42,11 @@ with db() as c:
         doc text references docs(id) on delete cascade, rev integer,
         stamp real, label text, ext text, size integer, digest text, content blob,
         primary key(doc,rev));
+    create table if not exists recognized(
+        digest text primary key, doc text not null,rev integer not null,
+        paired text references docs(id) on delete set null,
+        foreign key(doc,rev) references versions(doc,rev) on delete cascade);
+    create index if not exists recognized_pair on recognized(paired);
     """)
 
 
@@ -76,6 +81,12 @@ def describe(c, doc):
         )
     }
     item["summary"] = json.loads(doc["summary"])
+    if doc["ext"] == "pptx" and doc["current"] == 0:
+        link = c.execute(
+            "select doc from recognized where paired=?", (doc["id"],)
+        ).fetchone()
+        if link:
+            item["editableId"] = link[0]
     item["size"] = c.execute(
         "select size from versions where doc=? and rev=?", (doc["id"], doc["current"])
     ).fetchone()[0]

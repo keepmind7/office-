@@ -15,5 +15,8 @@ if [[ "$result" != *'"busy":0'* ]]; then
     read -r decision
     [[ "$decision" == '종료' ]] || exit 1
 fi
+if [[ -x .cache/dev/bin/python ]]; then
+    .cache/dev/bin/python -m scripts.ocr_service stop || true
+fi
 docker compose stop
 echo "모아 오피스를 종료했습니다. 보관 문서는 유지됩니다."

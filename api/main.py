@@ -3,6 +3,7 @@ import re
 import secrets
 import unicodedata
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -12,11 +13,22 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
+from . import recognition
 from .formats import LIMIT, inspect, require, template
 from .preview import MAX_RENDER, ppt_pages, preview_result, rendering
 from .store import append, create, db, describe, row, version
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # In-memory recognition jobs cannot survive an application restart.
+    with db(True) as c:
+        c.execute("update docs set state='error' where state='preparing'")
+    yield
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.include_router(recognition.router)
 SECRET = os.environ["JWT_SECRET"]
 HOSTS = {"localhost:4300", "127.0.0.1:4300"}
 INTERNAL = "http://app:8000/internal"
@@ -75,7 +87,7 @@ def health():
         ok = False
     with db() as c:
         busy = c.execute(
-            "select count(*) from docs where state in ('saving','editing')"
+            "select count(*) from docs where state in ('saving','editing','preparing')"
         ).fetchone()[0]
     return {"office": ok, "han": Path("dist/rhwp/rhwp_bg.wasm").is_file(), "busy": busy}
 
@@ -142,7 +154,10 @@ def pin(id: str, pinned: bool):
 @app.delete("/api/files/{id}")
 def delete(id: str):
     with db(True) as c:
-        require(row(c, id)["state"] != "saving", "저장이 끝난 뒤 삭제하세요.")
+        require(
+            row(c, id)["state"] not in ("saving", "preparing"),
+            "처리가 끝난 뒤 삭제하세요.",
+        )
         c.execute("delete from docs where id=?", (id,))
     return {"ok": True}
 
@@ -283,40 +298,62 @@ def preview(id: str, rev: int):
 
 
 @app.post("/api/files/{id}/open")
-def session(id: str, request: Request):
+def session(id: str, request: Request, plain: bool = False):
+    recognition.remember(id, "")
+    fresh = False
     with db(True) as c:
         doc = row(c, id)
         ext = doc["ext"]
         require(ext not in HAN)
+        if doc["state"] == "preparing":
+            raise HTTPException(
+                409, "이미 이 파일을 준비하고 있습니다. 잠시 뒤 다시 열어 주세요."
+            )
         if doc["session"] and doc["active"] and doc["state"] in ("editing", "saving"):
             key, cap = doc["session"], doc["active"]
         else:
+            fresh = True
             key, cap = secrets.token_hex(18), secrets.token_hex(24)
             c.execute(
-                "update docs set session=?,active=?,state='editing',request=null where id=?",
+                "update docs set session=?,active=?,state='preparing',request=null where id=?",
                 (key, cap, id),
             )
     base = f"{INTERNAL}/{id}/{cap}"
-    if ext in ("ppt", "doc"):
-        params = {
-            "key": key,
-            "filetype": ext,
-            "outputtype": ext + "x",
-            "title": doc["name"],
-            "url": base + "/file?rev=0",
-        }
-        params["async"] = False
-        reply = service("converter", params)
-        if not reply.get("fileUrl"):
-            raise HTTPException(
-                422, "변환에 실패했습니다. 원본을 최신 형식으로 저장해 보세요."
-            )
-        data = result_bytes(reply["fileUrl"])
-        with db(True) as c:
-            require(row(c, id)["session"] == key)
-            ext += "x"
-            append(c, id, data, ext, "구형 문서 변환")
-            doc = row(c, id)
+    try:
+        if ext in ("ppt", "doc"):
+            params = {
+                "key": key,
+                "filetype": ext,
+                "outputtype": ext + "x",
+                "title": doc["name"],
+                "url": base + "/file?rev=0",
+            }
+            params["async"] = False
+            reply = service("converter", params)
+            if not reply.get("fileUrl"):
+                raise HTTPException(
+                    422, "변환에 실패했습니다. 원본을 최신 형식으로 저장해 보세요."
+                )
+            data = result_bytes(reply["fileUrl"])
+            with db(True) as c:
+                require(row(c, id)["session"] == key)
+                ext += "x"
+                append(c, id, data, ext, "구형 문서 변환")
+                doc = row(c, id)
+        if fresh:
+            if ext == "pptx" and not plain:
+                recognition.prepare(id, key)
+            with db(True) as c:
+                c.execute(
+                    "update docs set state='editing' where id=? and session=? and state='preparing'",
+                    (id, key),
+                )
+                doc = row(c, id)
+                require(doc["session"] == key)
+    except Exception:
+        if fresh:
+            fail(id, key)
+        raise
     config = {
         "width": "100%",
         "height": "100%",

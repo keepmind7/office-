@@ -167,3 +167,76 @@ def test_preview_access_and_version(monkeypatch):
     assert len(client.get(base + "/versions").json()) == 1
     assert client.get(base + "/download").content == data
     assert client.delete(base).status_code == 200
+
+
+def test_picture_slide_auto_edit(monkeypatch):
+    import io
+
+    from PIL import Image, ImageFont
+
+    from api import recognition
+    from scripts.picture_text import convert
+
+    image = io.BytesIO()
+    Image.new("RGB", (640, 480), "white").save(image, "PNG")
+    deck = Presentation()
+    for _ in range(2):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        slide.shapes.add_picture(image, 0, 0, deck.slide_width, deck.slide_height)
+        slide.notes_slide.notes_text_frame.text = "메모"
+    slide = deck.slides.add_slide(deck.slide_layouts[0])
+    slide.shapes.title.text = "일반 글자"
+    buf = io.BytesIO()
+    deck.save(buf)
+    original = buf.getvalue()
+
+    def put():
+        doc = client.post("/api/files", files={"file": ("text.pptx", original)}).json()
+        return "/api/files/" + doc["id"]
+
+    path = put()
+    assert client.post("/api/recognition/take").status_code == 403
+    assert client.post("/api/recognition/report/bad?status=empty").status_code == 403
+    assert client.post(path + "/open").status_code == 503
+    assert client.get(path).json()["state"] == "error"
+    assert client.get(path + "/download").content == original
+    calls = []
+
+    def fake_run(doc_id, content, count):
+        calls.append(count)
+        line = {
+            "text": "caption",
+            "box": (10, 20, 300, 75),
+            "fg": "000000",
+            "bg": "FFFFFF",
+        }
+        return convert(content, lambda number, *_: [line] if number == 1 else [])[0]
+
+    monkeypatch.setattr(recognition, "run", fake_run)
+    monkeypatch.setattr(
+        "scripts.picture_text.face", lambda bold: ImageFont.load_default()
+    )
+    repeated = put()
+    for url in (path, repeated):
+        config = client.post(url + "/open").json()
+        assert config["document"]["url"].endswith("?rev=1")
+        assert client.get(url + "/download?rev=0").content == original
+        data = client.get(url + "/download").content
+        result = Presentation(io.BytesIO(data))
+        assert result.slides[0].shapes[-1].text == "caption"
+        assert result.slides[0].notes_slide.notes_text_frame.text == "메모"
+        assert result.slides[2].shapes.title.text == "일반 글자"
+        assert len(result.slides[1].shapes) == 1
+        assert (
+            client.post(url + "/open").json()["document"]["key"]
+            == config["document"]["key"]
+        )
+        with recognition.db(True) as conn:
+            conn.execute(
+                "update docs set state='closed' where id=?", (url.split("/")[-1],)
+            )
+        assert client.post(url + "/open").json()["document"]["url"].endswith("?rev=1")
+        assert len(client.get(url + "/versions").json()) == 2
+    assert calls == [2]
+    for url in (path, repeated):
+        assert client.delete(url).status_code == 200

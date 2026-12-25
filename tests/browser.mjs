@@ -48,8 +48,6 @@ const test = async (ext) => {
       buffer: readFileSync(".cache/fixtures/test." + ext),
     };
     await page.locator("input[type=file]").setInputFiles(file);
-    if (["doc", "ppt"].includes(ext))
-      await page.getByText("변환 후 열기").click();
     await page.locator(".editor").waitFor();
     await page.waitForFunction(
       () =>

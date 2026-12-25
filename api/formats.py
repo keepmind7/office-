@@ -74,7 +74,7 @@ def inspect(data, ext):
                         "WordDocument" if ext == "doc" else "PowerPoint Document"
                     )
                 )
-                return ["변환 필요"]
+                return ["열면 자동 변환"]
         with zipfile.ZipFile(buf) as z:
             names = z.namelist()
             videos = 0

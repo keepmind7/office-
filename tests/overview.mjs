@@ -53,7 +53,6 @@ async function check(kind) {
     });
     created = await (await uploaded).json();
     assert.equal(created.name, name);
-    if (["ppt", "doc"].includes(ext)) await button("변환 후 열기").click();
     await page.waitForFunction(
       () =>
         document.querySelector(".open-overview")?.disabled === false ||
