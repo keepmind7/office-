@@ -1,0 +1,38 @@
+name: moa-local-office
+services:
+  app:
+    build: .
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?설치 스크립트를 먼저 실행하세요}
+      STORE: /data
+    volumes:
+      - library:/data
+      - ./api:/srv/api:ro
+      - ./dist:/srv/dist:ro
+    networks: [office]
+  docs:
+    image: onlyoffice/documentserver@sha256:ca17889f10b11141cc6441836aebdd2835cf3e1b49681b2fd6e155c94b7850b3
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?}
+      JWT_HEADER: Authorization
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+    volumes:
+      - docsdata:/var/lib/onlyoffice
+      - ./.cache/fonts:/usr/share/fonts/truetype/moa:ro
+    shm_size: 512mb
+    networks: [office]
+    stop_grace_period: 60s
+  gateway:
+    image: nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
+    ports: ["127.0.0.1:4300:4300","127.0.0.1:4301:4301"]
+    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro"]
+    networks: [access,office]
+networks:
+  access:
+  office:
+    internal: true
+volumes:
+  library:
+  docsdata:

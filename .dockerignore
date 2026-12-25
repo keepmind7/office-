@@ -1,0 +1,5 @@
+**
+!requirements.txt
+!.cache
+!.cache/wheels
+!.cache/wheels/*.whl

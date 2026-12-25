@@ -1,0 +1,19 @@
+{
+  "name": "모아 슬라이드 이동",
+  "guid": "asc.{AA5EC70D-6E3D-4736-8C3D-DF56A6F25109}",
+  "baseUrl": "",
+  "variations": [
+    {
+      "description": "모아 전체보기에서 선택한 슬라이드 열기",
+      "url": "index.html",
+      "isViewer": true,
+      "EditorsSupport": ["slide"],
+      "isVisual": false,
+      "isSystem": true,
+      "initDataType": "none",
+      "initData": "",
+      "buttons": [],
+      "events": []
+    }
+  ]
+}
