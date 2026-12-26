@@ -12,9 +12,10 @@ from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from . import layers
 from .formats import LIMIT, inspect, require
 from .slide_images import picture_slides
-from .store import append, db, row, version
+from .store import db, row, version
 
 router = APIRouter()
 credential = hmac.new(
@@ -196,38 +197,36 @@ def remember(id, message):
 
 def prepare(id, key):
     with db() as c:
-        # Some photos have no text. Don't reprocess them on every subsequent edit.
         if c.execute(
-            "select 1 from versions where doc=? and label like '그림 글자 인식 %' limit 1",
-            (id,),
+            "select 1 from picture_maps where doc=? and rev=?",
+            (id, row(c, id)["current"]),
         ).fetchone():
             return
         source = version(c, id)
         cached = c.execute(
-            """select v.content from recognized r join versions v on v.doc=r.doc and v.rev=r.rev where r.digest=?""",
+            "select layout,template from picture_maps where digest=? limit 1",
             (source["digest"],),
         ).fetchone()
-    todo = targets(source["content"])
-    if not todo:
-        return
-    result = cached["content"] if cached else run(id, source["content"], len(todo))
-    if not result:
-        remember(
-            id,
-            "그림에서 읽을 수 있는 글자가 없습니다. 삽입 메뉴로 글상자를 추가할 수 있습니다.",
-        )
-        return
-    summary, count = verify_output(source["content"], result)
-    label = f"그림 글자 인식 {count}장"
+        legacy = c.execute(
+            "select v.content from recognized r join versions v on v.doc=r.doc and v.rev=r.rev where r.digest=?",
+            (source["digest"],),
+        ).fetchone()
+    if cached:
+        layout, template = cached
+    else:
+        todo = targets(source["content"])
+        if not todo:
+            return
+        result = legacy["content"] if legacy else run(id, source["content"], len(todo))
+        if not result:
+            remember(id, "인식할 글자가 없어 원본 화면으로 열었습니다.")
+            return
+        verify_output(source["content"], result)
+        layout, template = layers.build(source["content"], result)
     with db(True) as c:
         current = row(c, id)
         require(
             current["session"] == key and current["current"] == source["rev"],
             "파일이 바뀌었습니다. 다시 열어 주세요.",
         )
-        append(c, id, result, "pptx", label, summary + [label])
-        c.execute(
-            "insert or ignore into recognized(digest,doc,rev) values(?,?,?)",
-            (source["digest"], id, source["rev"] + 1),
-        )
-    remember(id, f"그림 {count}장 글자 인식 완료 · 글자를 두 번 눌러 수정하세요")
+        layers.save_map(c, id, source, layout, template, source["rev"])

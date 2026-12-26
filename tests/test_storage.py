@@ -197,9 +197,15 @@ def test_picture_slide_auto_edit(monkeypatch):
     path = put()
     assert client.post("/api/recognition/take").status_code == 403
     assert client.post("/api/recognition/report/bad?status=empty").status_code == 403
-    assert client.post(path + "/open").status_code == 503
-    assert client.get(path).json()["state"] == "error"
+    # Without a recognizer the untouched file still opens.
+    assert (
+        client.post(path + "/open?surface=true")
+        .json()["document"]["url"]
+        .endswith("?rev=0")
+    )
     assert client.get(path + "/download").content == original
+    client.delete(path)
+    path = put()
     calls = []
 
     def fake_run(doc_id, content, count):
@@ -218,25 +224,53 @@ def test_picture_slide_auto_edit(monkeypatch):
     )
     repeated = put()
     for url in (path, repeated):
-        config = client.post(url + "/open").json()
-        assert config["document"]["url"].endswith("?rev=1")
+        config = client.post(url + "/open?surface=true").json()
+        surface = config["surface"]
+        key = surface["pages"][0]["lines"][0]["key"]
+        assert config["doc"]["current"] == 0
+        assert client.get(url + "/picture/0?base=0").content == image.getvalue()
+        assert client.get(url + "/picture/2?base=0").status_code == 422
+        assert client.get(url + "/download").content == original
+        assert (
+            client.post(url + "/picture?base=0", json={key: "caption"}).json()[
+                "current"
+            ]
+            == 0
+        )
+        assert (
+            client.post(url + "/picture?base=0", json={key: "바꾼 제목"}).json()[
+                "current"
+            ]
+            == 1
+        )
+        assert (
+            client.post(url + "/picture?base=0", json={key: "더 오래된 값"}).status_code
+            == 409
+        )
         assert client.get(url + "/download?rev=0").content == original
         data = client.get(url + "/download").content
         result = Presentation(io.BytesIO(data))
-        assert result.slides[0].shapes[-1].text == "caption"
+        assert result.slides[0].shapes[-1].text == "바꾼 제목"
         assert result.slides[0].notes_slide.notes_text_frame.text == "메모"
         assert result.slides[2].shapes.title.text == "일반 글자"
         assert len(result.slides[1].shapes) == 1
+        from zipfile import ZipFile
+
+        with (
+            ZipFile(io.BytesIO(original)) as before,
+            ZipFile(io.BytesIO(data)) as after,
+        ):
+            assert [
+                part
+                for part in before.namelist()
+                if before.read(part) != after.read(part)
+            ] == ["ppt/slides/slide1.xml"]
         assert (
-            client.post(url + "/open").json()["document"]["key"]
-            == config["document"]["key"]
+            client.post(url + "/open?surface=true").json()["surface"]["changes"][key]
+            == "바꾼 제목"
         )
-        with recognition.db(True) as conn:
-            conn.execute(
-                "update docs set state='closed' where id=?", (url.split("/")[-1],)
-            )
-        assert client.post(url + "/open").json()["document"]["url"].endswith("?rev=1")
-        assert len(client.get(url + "/versions").json()) == 2
+        assert client.post(url + "/picture?base=1", json={}).json()["current"] == 2
+        assert client.get(url + "/download").content == original
     assert calls == [2]
     for url in (path, repeated):
         assert client.delete(url).status_code == 200

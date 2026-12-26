@@ -46,6 +46,10 @@ with db() as c:
         digest text primary key, doc text not null,rev integer not null,
         paired text references docs(id) on delete set null,
         foreign key(doc,rev) references versions(doc,rev) on delete cascade);
+    create table if not exists picture_maps(
+        doc text primary key references docs(id) on delete cascade,
+        base integer, rev integer, digest text, layout text, template blob, changes text);
+    create index if not exists picture_digests on picture_maps(digest);
     create index if not exists recognized_pair on recognized(paired);
     """)
 

@@ -13,6 +13,7 @@ import {
   Check,
   X,
 } from "lucide-react";
+import PictureDeck, { type Surface, type Edits } from "./PictureDeck";
 import Overview, { FullscreenButton } from "./Overview";
 import { createStudio, type RhwpEditor } from "@rhwp/editor";
 import {
@@ -78,6 +79,11 @@ export default function Editor({
   const [bridge, setBridge] = useState<Window | null>(null);
   const currentSlide = useRef(0);
   const officeOrigin = "http://" + location.hostname + ":4301";
+  const [layer, setLayer] = useState<Surface | null>(null);
+  const [edits, setEdits] = useState<Edits>({});
+  const [index, setIndex] = useState(0);
+  const [present, setPresent] = useState(false);
+  const goNative = useRef<number | null>(null);
   const [show, setShow] = useState(false);
   const host = useRef<HTMLDivElement>(null),
     studio = useRef<RhwpEditor | null>(null),
@@ -112,6 +118,18 @@ export default function Editor({
       ) {
         plugin = child;
         setBridge(child);
+        if (goNative.current !== null) {
+          const position = goNative.current;
+          goNative.current = null;
+          if (position > 0)
+            window.setTimeout(() => {
+              if (!disposed)
+                child.postMessage(
+                  { type: "moa-slide-go", index: position },
+                  officeOrigin,
+                );
+            }, 400);
+        }
       }
       if (child !== plugin) return;
       const index = e.data?.index;
@@ -129,6 +147,7 @@ export default function Editor({
         void document.exitFullscreen().catch(() => {});
     };
     const endShow = () => {
+      if (document.fullscreenElement !== mount) setPresent(false);
       if (document.fullscreenElement !== mount)
         plugin?.postMessage({ type: "moa-slide-stop" }, officeOrigin);
     };
@@ -208,7 +227,6 @@ export default function Editor({
           /* 일반 양식은 직접 편집 */
         }
       } else {
-        await loadOffice();
         if (disposed) return;
         type State = { message: string; current?: number; total?: number };
         const status = () => request<State>(base + "/recognition");
@@ -226,14 +244,24 @@ export default function Editor({
               .catch(() => {});
           }, 650);
         }
-        const config = await request<object>(
-          base + "/open" + (plain ? "?plain=true" : ""),
+        const config = await request<{ surface?: Surface; doc?: Doc }>(
+          base + "/open" + (plain ? "?plain=true" : ppt ? "?surface=true" : ""),
           "POST",
         );
         clearInterval(monitor);
         monitor = undefined;
         if (disposed) return;
+        if (config.surface && config.doc) {
+          setLayer(config.surface);
+          setDoc(config.doc);
+          setEdits(config.surface.changes);
+          setMessage("원본 화질 유지 · 글자를 클릭해 수정하세요");
+          ok();
+          return;
+        }
         armWatchdog();
+        await loadOffice();
+        if (disposed) return;
         setOpening(refresh ? "편집기를 다시 여는 중…" : "편집기를 여는 중…");
         if (ppt && !plain) {
           void status()
@@ -250,9 +278,10 @@ export default function Editor({
         mount.appendChild(el);
         // Retry a stalled Office frame only before it has ever become interactive.
         // The session and the recognized revision are reused on the next open.
-        if (!refresh) {
+        if (!refresh || goNative.current !== null) {
           retryInit = window.setTimeout(() => {
-            if (!disposed && !dirty.current && !saving.current) setRefresh(1);
+            if (!disposed && !dirty.current && !saving.current && refresh < 2)
+              setRefresh(refresh + 1);
           }, 30000);
         }
         oo = new window.DocsAPI!.DocEditor(el.id, {
@@ -329,7 +358,16 @@ export default function Editor({
     setMessage("");
     try {
       let latest = doc;
-      if (studio.current) {
+      if (layer) {
+        if (dirty.current) {
+          latest = await request<Doc>(
+            base + "/picture?base=" + doc.current,
+            "POST",
+            edits,
+          );
+          setDoc(latest);
+        }
+      } else if (studio.current) {
         const rh = studio.current;
         if (doc.ext === "hwp") {
           const check = await rh.exportHwpVerify();
@@ -397,9 +435,32 @@ export default function Editor({
       setProgress(false);
     }
   }
+  async function editOffice() {
+    if (saving.current) return;
+    if (dirty.current && !(await persist("save"))) return;
+    goNative.current = index;
+    setReady(false);
+    setLayer(null);
+    setMessage("");
+    setPlain(true);
+    setRefresh(refresh + 1);
+  }
   async function play() {
     const mount = host.current;
-    if (!mount || !bridge || saving.current) return;
+    if (!mount || saving.current) return;
+    if (layer) {
+      setIndex(
+        Math.max(
+          0,
+          layer.pages.findIndex((p) => !p.hidden),
+        ),
+      );
+      setPresent(true);
+      if (document.fullscreenEnabled)
+        await mount.requestFullscreen().catch(() => {});
+      return;
+    }
+    if (!bridge) return;
     if (document.fullscreenEnabled)
       await mount.requestFullscreen().catch(() => {});
     mount.querySelector("iframe")?.contentWindow?.focus();
@@ -475,7 +536,7 @@ export default function Editor({
           <LayoutGrid />
           <span>전체보기</span>
         </button>
-        {bridge && (
+        {(bridge || layer) && (
           <button
             title="처음부터 슬라이드 쇼"
             aria-label="슬라이드 쇼"
@@ -586,7 +647,33 @@ export default function Editor({
         </div>
       )}
       <div className="workspace">
-        <div className="host" ref={host} />
+        <div className="host" ref={host}>
+          {layer && (
+            <PictureDeck
+              doc={doc}
+              layer={layer}
+              values={edits}
+              index={index}
+              jump={setIndex}
+              present={present}
+              exit={() => {
+                setPresent(false);
+                if (
+                  document.fullscreenElement === host.current &&
+                  document.fullscreenElement
+                )
+                  void document.exitFullscreen().catch(() => {});
+              }}
+              update={(next) => {
+                if (!saving.current) {
+                  setEdits(next);
+                  changed(true);
+                }
+              }}
+              office={() => void editOffice()}
+            />
+          )}
+        </div>
         {show && (
           <aside>
             <h3>누름틀 입력</h3>
@@ -617,19 +704,24 @@ export default function Editor({
       {overview && (
         <Overview
           doc={overview}
-          initialSlide={currentSlide.current}
+          initialSlide={layer ? index : currentSlide.current}
           studio={studio.current}
           close={() => setOverview(null)}
           editSlide={
-            bridge
-              ? (index) => {
-                  bridge.postMessage(
-                    { type: "moa-slide-go", index },
-                    officeOrigin,
-                  );
+            layer
+              ? (target) => {
+                  setIndex(target);
                   setOverview(null);
                 }
-              : undefined
+              : bridge
+                ? (index) => {
+                    bridge.postMessage(
+                      { type: "moa-slide-go", index },
+                      officeOrigin,
+                    );
+                    setOverview(null);
+                  }
+                : undefined
           }
         />
       )}

@@ -82,3 +82,21 @@ def test_concurrent_render_limit():
         assert exc.value.status_code == 503
     with rendering():
         pass
+
+
+def test_lossless_picture_preview():
+    app = FastAPI()
+    png = b"\x89PNG\r\n\x1a\n"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("image1.png", png + b"converted")
+        z.writestr("image2.png", png + b"edited")
+
+    @app.get("/")
+    def preview():
+        return preview_result(buf.getvalue(), None, [png + b"source", None])
+
+    data = TestClient(app).get("/").content
+    assert png + b"source" in data and png + b"edited" in data
+    assert png + b"converted" not in data
+    assert data.count(b"Content-Type: image/png") == 2

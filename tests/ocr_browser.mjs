@@ -88,34 +88,35 @@ try {
     await page.locator(".warning").allTextContents(),
   );
   await page.waitForTimeout(1100);
-  if (process.env.MOA_TEST_STALL === "1") assert(stalled);
   await shot("ready");
+  const slides = page.locator(".ink-slide");
+  await slides.waitFor({ timeout: 20000 });
   const versions = await read("/versions");
-  console.log(
-    "versions",
-    versions.map((v) => v.label),
-  );
-  assert.equal(versions.length, 2);
-  assert.match(versions[0].label, /인식 2장/);
+  assert.equal(versions.length, 1);
   assert(
-    source.equals(
-      await (await page.request.get(api + "/download?rev=0")).body(),
-    ),
+    source.equals(await (await page.request.get(api + "/download")).body()),
   );
-  const recognized = await read("/fields?rev=1");
-  console.log(
-    "fields",
-    recognized.slice(0, 6).map((f) => f.text),
-  );
-  assert(recognized.some((f) => f.text.includes("여름")));
-  await page.mouse.dblclick(452, 480);
-  await page.keyboard.press("End");
+  const img = slides.locator("img");
+  await img.evaluate((el) => el.decode());
+  const file = await (
+    await page.request.get(await img.evaluate((el) => el.src))
+  ).body();
+  assert(file.equals(readFileSync(".cache/view-show.png")));
+  assert.equal(await slides.locator(".ink-word").count(), 0);
+  const target = slides
+    .locator(".ink-target")
+    .and(page.getByLabel(/여름.*수정/))
+    .first();
+  await target.click();
+  const input = page.getByRole("textbox", { name: "선택한 글자 수정" });
+  await input.press("End");
   await page.keyboard.insertText("수정확인");
-  await page.waitForFunction(
-    () => document.querySelector(".docbar small").textContent === "수정 중",
-    null,
-    { timeout: 6000 },
-  );
+  assert.equal(await slides.locator(".ink-word").count(), 1);
+  await btn("원본 복원").click();
+  assert.equal(await slides.locator(".ink-word").count(), 0);
+  await btn("실행 취소").click();
+  await btn("완료").click();
+  await shot("change");
   await btn("저장").click();
   await page.waitForFunction(
     () =>
@@ -123,13 +124,43 @@ try {
       document.querySelector(".warning"),
   );
   assert(
-    (await read("/fields?rev=2")).some((f) => f.text.includes("수정확인")),
+    (await read("/fields?rev=1")).some((f) => f.text.includes("수정확인")),
   );
   await shot("saved");
   writeFileSync(
     ".cache/auto/saved.pptx",
-    await (await page.request.get(api + "/download?rev=2")).body(),
+    await (await page.request.get(api + "/download?rev=1")).body(),
   );
+  await btn("전체보기").click();
+  await page.locator(".preview-tile").first().waitFor();
+  await page.getByRole("searchbox").fill("수정확인");
+  assert.equal(await page.locator(".preview-tile").count(), 1);
+  await btn("편집으로 돌아가기").click();
+  await btn("슬라이드 쇼").click();
+  await page.waitForFunction(() => !!document.fullscreenElement);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.fullscreenElement);
+  await btn("1번 슬라이드").click();
+  await btn("문서 목록").click();
+  await page.locator(".editor").waitFor({ state: "detached" });
+  await page.locator(".doc-name").filter({ hasText: name }).click();
+  await page.locator(".ink-word").first().waitFor();
+  assert.equal(await slides.locator(".ink-word").count(), 1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot("phone");
+  await page.setViewportSize({ width: 1340, height: 900 });
+  if (process.env.MOA_TEST_OFFICE === "1") {
+    await btn("2번 슬라이드").click();
+    await btn("이 슬라이드 편집").click();
+    await page.locator(".host iframe").waitFor();
+    await page.waitForFunction(
+      () => document.querySelector(".docbar .primary")?.disabled === false,
+    );
+    if (process.env.MOA_TEST_STALL === "1") assert(stalled);
+    await page.waitForTimeout(1600);
+    await shot("native");
+  }
   await btn("문서 목록").click();
   await page.locator(".editor").waitFor({ state: "detached" });
   console.log("confirmed typing, saving and preserving original");

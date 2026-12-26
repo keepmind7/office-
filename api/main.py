@@ -13,9 +13,9 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from . import recognition
+from . import layers, recognition
 from .formats import LIMIT, inspect, require, template
-from .preview import MAX_RENDER, ppt_pages, preview_result, rendering
+from .preview import MAX_RENDER, page_stream, ppt_pages, preview_result, rendering
 from .store import append, create, db, describe, row, version
 
 
@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.include_router(recognition.router)
+app.include_router(layers.router)
 SECRET = os.environ["JWT_SECRET"]
 HOSTS = {"localhost:4300", "127.0.0.1:4300"}
 INTERNAL = "http://app:8000/internal"
@@ -262,13 +263,18 @@ def preview(id: str, rev: int):
                 "새 버전이 저장됐습니다. 전체보기를 다시 열어 주세요.",
             )
             file = version(c, id, rev)
+            layer = layers.get(c, id, rev) if file["ext"] == "pptx" else None
         try:
             pages = ppt_pages(file["content"]) if file["ext"] == "pptx" else None
+            originals = None
+            if layer:
+                layers.enrich(pages, layer)
+                originals = layers.originals(layer, file["content"])
+                if originals and all(originals):
+                    return page_stream(pages, originals)
             params = {
                 "async": False,
-                "key": "moa-preview-" + id + "-" + str(rev) + "-" + file["digest"][:16],
                 "filetype": file["ext"],
-                "outputtype": "jpg",
                 "url": f"{INTERNAL}/{id}/{doc['active']}/file?rev={rev}",
                 "thumbnail": {
                     "first": False,
@@ -277,13 +283,34 @@ def preview(id: str, rev: int):
                     "aspect": 1,
                 },
             }
-            reply = service("converter", params)
-            if not reply.get("fileUrl"):
-                raise HTTPException(
-                    502,
-                    "미리보기를 만들지 못했습니다. 편집본을 저장한 뒤 다시 시도하세요.",
+            # Lossless slide text at presentation resolution. Keep a lower-bandwidth
+            # fallback for large photo decks and older converters.
+            formats = ("png", "jpg") if pages and len(pages) <= 60 else ("jpg",)
+            for fmt in formats:
+                params["outputtype"] = fmt
+                params["key"] = (
+                    "moa-preview-"
+                    + fmt
+                    + "-"
+                    + id
+                    + "-"
+                    + str(rev)
+                    + "-"
+                    + file["digest"][:16]
                 )
-            return preview_result(result_bytes(reply["fileUrl"], MAX_RENDER), pages)
+                try:
+                    reply = service("converter", params)
+                    if not reply.get("fileUrl"):
+                        raise HTTPException(
+                            502,
+                            "미리보기를 만들지 못했습니다. 편집본을 저장한 뒤 다시 시도하세요.",
+                        )
+                    return preview_result(
+                        result_bytes(reply["fileUrl"], MAX_RENDER), pages, originals
+                    )
+                except (HTTPException, zipfile.BadZipFile):
+                    if fmt == "jpg":
+                        raise
         except (
             zipfile.BadZipFile,
             KeyError,
@@ -298,7 +325,7 @@ def preview(id: str, rev: int):
 
 
 @app.post("/api/files/{id}/open")
-def session(id: str, request: Request, plain: bool = False):
+def session(id: str, request: Request, plain: bool = False, surface: bool = False):
     recognition.remember(id, "")
     fresh = False
     with db(True) as c:
@@ -342,8 +369,28 @@ def session(id: str, request: Request, plain: bool = False):
                 doc = row(c, id)
         if fresh:
             if ext == "pptx" and not plain:
-                recognition.prepare(id, key)
+                try:
+                    recognition.prepare(id, key)
+                except (
+                    HTTPException,
+                    KeyError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    zipfile.BadZipFile,
+                    SyntaxError,
+                ):
+                    recognition.remember(
+                        id,
+                        "글자 인식을 완료하지 못해 원본으로 열었습니다. 원본은 그대로 유지됩니다.",
+                    )
             with db(True) as c:
+                if surface and not plain and ext == "pptx":
+                    layer = layers.get(c, id, row(c, id)["current"])
+                    if layer:
+                        require(row(c, id)["session"] == key)
+                        c.execute("update docs set state='closed' where id=?", (id,))
+                        return {"surface": layer, "doc": describe(c, row(c, id))}
                 c.execute(
                     "update docs set state='editing' where id=? and session=? and state='preparing'",
                     (id, key),

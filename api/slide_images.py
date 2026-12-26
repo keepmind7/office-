@@ -46,7 +46,13 @@ def picture_slides(doc):
         slide = read(doc, name)
         tree = slide.find(P + "cSld/" + P + "spTree")
         pictures = tree.findall(P + "pic")
-        if not pictures and tree.find(P + "sp") is None:
+        # Never hide a chart, design element or grouped content under a raw image.
+        if any(
+            child.tag not in (P + "nvGrpSpPr", P + "grpSpPr", P + "pic", P + "extLst")
+            for child in tree
+        ):
+            continue
+        if not pictures:
             background = slide.find(
                 P + "cSld/" + P + "bg/" + P + "bgPr/" + A + "blipFill/" + A + "blip"
             )
@@ -59,12 +65,7 @@ def picture_slides(doc):
                 ):
                     yield i, name, slide, tree, None, sw, sh, target
             continue
-        if (
-            len(pictures) != 1
-            or any((t.text or "").strip() for t in slide.iter(A + "t"))
-            or tree.find(P + "graphicFrame") is not None
-            or tree.find(P + "grpSp") is not None
-        ):
+        if len(pictures) != 1:
             continue
         pic = pictures[0]
         tx = pic.find(P + "spPr/" + A + "xfrm")
@@ -92,7 +93,15 @@ def picture_slides(doc):
         if src is not None and any(int(v) for v in src.attrib.values()):
             continue
         blip = pic.find(P + "blipFill/" + A + "blip")
-        if blip is None:
+        if blip is None or any(e.tag != A + "extLst" for e in blip):
+            continue
+        geometry = pic.find(P + "spPr/" + A + "prstGeom")
+        if geometry is not None and geometry.get("prst") != "rect":
+            continue
+        if any(
+            pic.find(P + "spPr/" + A + tag) is not None
+            for tag in ("custGeom", "effectLst", "effectDag", "ln")
+        ):
             continue
         target = related(doc, name, "image").get(blip.get(R + "embed"), "")
         if not target.startswith("ppt/media/") or not target.lower().endswith(

@@ -17,5 +17,6 @@ arch=$(docker info --format '{{.Architecture}}')
 npm ci --no-audit --no-fund
 .cache/dev/bin/python scripts/studio.py
 .cache/dev/bin/python scripts/fonts.py
+.cache/dev/bin/python scripts/slide_fonts.py || true
 npm run build
 docker compose build app

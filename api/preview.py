@@ -92,9 +92,10 @@ def ppt_pages(data):
         return pages
 
 
-def preview_result(rendered, pages):
-    """ONLYOFFICE returns unordered imageN.jpg members, occasionally one JPEG."""
-    if rendered.startswith(b"\xff\xd8\xff"):
+def preview_result(rendered, pages, originals=None):
+    """Sort individual JPEG or PNG sheets and reuse untouched source pictures."""
+    signatures = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")
+    if rendered.startswith(signatures):
         return page_stream(pages, [rendered])
     with zipfile.ZipFile(io.BytesIO(rendered)) as archive:
         files = {}
@@ -103,7 +104,7 @@ def preview_result(rendered, pages):
             if entry.is_dir():
                 continue
             match = re.fullmatch(
-                r"(?:image)?([0-9]{1,6})\.jpe?g", entry.filename, re.IGNORECASE
+                r"(?:image)?([0-9]{1,6})\.(?:jpe?g|png)", entry.filename, re.IGNORECASE
             )
             require(match, "미리보기 파일 형식을 확인할 수 없습니다.")
             number = int(match.group(1))
@@ -120,8 +121,15 @@ def preview_result(rendered, pages):
         images = []
         for n in sorted(files):
             image = archive.read(files[n])
-            require(image.startswith(b"\xff\xd8\xff"), "페이지 그림을 읽지 못했습니다.")
+            require(image.startswith(signatures), "페이지 그림을 읽지 못했습니다.")
             images.append(image)
+    if originals and len(images) == len(originals):
+        replaced = [
+            original or rendered
+            for original, rendered in zip(originals, images, strict=True)
+        ]
+        if sum(map(len, replaced)) <= MAX_RENDER:
+            images = replaced
     return page_stream(pages, images)
 
 
@@ -141,7 +149,9 @@ def page_stream(pages, images):
         yield f'--{boundary}\r\nContent-Disposition: form-data; name="pages"\r\nContent-Type: application/json; charset=utf-8\r\n\r\n'.encode()
         yield json.dumps(pages, ensure_ascii=False).encode()
         for i, image in enumerate(images):
-            yield f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{i + 1}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode()
+            png = image.startswith(b"\x89PNG")
+            ext, mime = ("png", "image/png") if png else ("jpg", "image/jpeg")
+            yield f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{i + 1}.{ext}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
             yield image
         yield f"\r\n--{boundary}--\r\n".encode()
 

@@ -328,8 +328,7 @@ function App() {
             </section>
             <div className="privacy">
               <ShieldCheck />
-              원본을 보존하고 이 Mac에서 그림형 PPT의 글자를 자동으로
-              인식합니다.
+              그림형 PPT도 원본 그대로 열고, 수정한 글자만 바꿉니다.
             </div>
             <section className="library" aria-label="내 문서">
               <div className="row">
@@ -498,8 +497,9 @@ function App() {
           <p>
             DOCX, PPTX, HWP 5.x, HWPX를 지원합니다. DOC와 PPT는 최신 형식으로
             자동 변환합니다. 그림 한 장으로 된 슬라이드는 이 Mac에서 글자를
-            인식해 편집용 글상자를 만듭니다. 원본은 버전 기록에 남습니다. 여러
-            개를 넣으면 첫 파일이 열리고 나머지는 최근 문서에 추가됩니다.
+            인식합니다. 수정한 줄만 글상자로 바뀝니다. 원본은 버전 기록에
+            남습니다. 여러 개를 넣으면 첫 파일이 열리고 나머지는 최근 문서에
+            추가됩니다.
           </p>
           <h3>
             <LayoutGrid />
