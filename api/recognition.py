@@ -7,6 +7,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
+from functools import cached_property
 from threading import Condition, Event
 from zipfile import BadZipFile, ZipFile
 
@@ -36,6 +37,17 @@ class Task:
     result: bytes | None = None
     status: str = "queued"
 
+    @cached_property
+    def outline(self):
+        # Available only during OCR. Do not replace the saved edit map until verified.
+        pages = layers.ppt_pages(self.content)
+        for page in pages:
+            page.update(image=False, lines=[])
+        with ZipFile(io.BytesIO(self.content)) as archive:
+            for num, _, _, _, _, w, h, media in picture_slides(archive):
+                pages[num - 1].update(image=True, media=media, width=w, height=h)
+        return pages
+
 
 jobs: dict[str, Task] = {}
 queue = Condition()
@@ -63,16 +75,31 @@ def ready():
 
 
 @router.get("/api/files/{id}/recognition")
-def progress(id: str):
+def progress(id: str, outline: bool = False):
     with queue:
         task = jobs.get(id)
         if not task:
             return {"message": last_message.get(id, "")}
-        return {
+        state = {
             "current": task.step,
             "total": task.total,
             "message": "그림 속 글자 인식 중" if task.claimed else "글자 인식 대기 중",
         }
+    if outline:
+        state["outline"] = {"pages": task.outline, "changes": {}, "base": 0}
+    return state
+
+
+@router.get("/api/files/{id}/recognition/slide/{index}")
+def pending_image(id: str, index: int):
+    with queue:
+        task = jobs.get(id)
+    if not task:
+        raise HTTPException(404, "글자 인식이 종료되었습니다.")
+    pages = task.outline
+    require(0 <= index < len(pages) and pages[index]["image"])
+    with ZipFile(io.BytesIO(task.content)) as archive:
+        return layers.picture_response(archive.read(pages[index]["media"]))
 
 
 @router.post("/api/recognition/take")

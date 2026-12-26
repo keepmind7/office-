@@ -24,7 +24,9 @@ _slots = BoundedSemaphore(2)
 def rendering():
     if not _slots.acquire(blocking=False):
         raise HTTPException(
-            503, "다른 문서의 미리보기를 만들고 있습니다. 잠시 뒤 다시 시도하세요."
+            503,
+            "다른 문서의 미리보기를 만들고 있습니다. 잠시 뒤 다시 시도하세요.",
+            headers={"Retry-After": "1"},
         )
     try:
         yield

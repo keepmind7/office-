@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleHelp,
   FilePlus2,
+  Table2,
   FolderOpen,
   FilePenLine,
   FolderClock,
@@ -294,7 +295,7 @@ function App() {
               hidden
               multiple
               ref={input}
-              accept=".ppt,.pptx,.doc,.docx,.hwp,.hwpx"
+              accept=".ppt,.pptx,.doc,.docx,.xls,.xlsx,.csv,.hwp,.hwpx"
               onChange={(e) => {
                 void upload(Array.from(e.target.files || []));
                 e.target.value = "";
@@ -312,7 +313,8 @@ function App() {
                     : "편집할 파일을 끌어다 놓으세요")}
               </h1>
               <p>
-                Word · PowerPoint · 한글 <span>파일당 최대 50MB</span>
+                Word · PowerPoint · 한글 · Excel · CSV{" "}
+                <span>파일당 최대 50MB</span>
               </p>
               <button
                 className="primary open"
@@ -370,6 +372,8 @@ function App() {
                       <option value="doc">Word</option>
                       <option value="ppt">PowerPoint</option>
                       <option value="hwp">한글</option>
+                      <option value="xls">Excel</option>
+                      <option value="csv">CSV</option>
                     </select>
                     <ChevronDown />
                   </label>
@@ -486,7 +490,7 @@ function App() {
             편집기 연결
           </h3>
           <p>
-            Word · PowerPoint　{health?.office ? "연결됨" : "준비 중"}
+            Word · PowerPoint · Excel　{health?.office ? "연결됨" : "준비 중"}
             <br />
             한글　{health?.han ? "연결됨" : "준비 중"}
           </p>
@@ -495,21 +499,32 @@ function App() {
             파일 열기
           </h3>
           <p>
-            DOCX, PPTX, HWP 5.x, HWPX를 지원합니다. DOC와 PPT는 최신 형식으로
-            자동 변환합니다. 그림 한 장으로 된 슬라이드는 이 Mac에서 글자를
-            인식합니다. 수정한 줄만 글상자로 바뀝니다. 원본은 버전 기록에
-            남습니다. 여러 개를 넣으면 첫 파일이 열리고 나머지는 최근 문서에
-            추가됩니다.
+            DOCX, PPTX, XLSX, CSV, HWP 5.x, HWPX를 지원합니다. DOC, PPT, XLS는
+            최신 형식으로 자동 변환합니다. 그림 한 장으로 된 슬라이드는 이
+            Mac에서 글자를 인식합니다. 수정한 줄만 글상자로 바뀝니다. 원본은
+            버전 기록에 남습니다. 여러 개를 넣으면 첫 파일이 열리고 나머지는
+            최근 문서에 추가됩니다.
+          </p>
+          <h3>
+            <Table2 />
+            Excel과 CSV 편집
+          </h3>
+          <p>
+            Excel에서는 시트를 전환하고 수식과 서식을 편집할 수 있습니다. CSV는
+            모든 값을 텍스트로 다룹니다. 셀을 눌러 수정하고 Tab으로 오른쪽,
+            Enter로 아래쪽 셀로 이동하세요. 여러 줄은 상단 입력란에서 편집할 수
+            있습니다.
           </p>
           <h3>
             <LayoutGrid />
             전체보기와 발표
           </h3>
           <p>
-            편집기 상단에서 전체보기를 누르면 모든 장을 한눈에 볼 수 있습니다.
-            PPT는 제목이나 본문으로 찾아서 크게 보고, 이 슬라이드 편집을 눌러
-            바로 이동하세요. 방향키로 넘기고 Esc로 돌아옵니다. 애니메이션이나
-            영상은 편집기의 슬라이드 쇼에서 확인하세요.
+            Word, 한글, PowerPoint 편집기 상단에서 전체보기를 누르면 모든 장을
+            한눈에 볼 수 있습니다. PPT는 제목이나 본문으로 찾아서 크게 보고, 이
+            슬라이드 편집을 눌러 바로 이동하세요. 방향키로 넘기고 Esc로
+            돌아옵니다. 애니메이션이나 영상은 편집기의 슬라이드 쇼에서
+            확인하세요.
           </p>
           <h3>
             <Bookmark />내 양식과 저장

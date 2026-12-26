@@ -56,6 +56,7 @@
   outline: 2px solid var(--blue);
   outline-offset: 1px;
 }
+.ink-rail canvas,
 .ink-rail img,
 .ink-slide img {
   width: 100%;
@@ -250,4 +251,12 @@
   .ink-bottom .icon {
     width: 29px;
   }
+}
+.ink-recognizing {
+  gap: 10px;
+  color: #234eb4;
+  background: #f4f7ff;
+}
+.ink-recognizing svg {
+  width: 17px;
 }

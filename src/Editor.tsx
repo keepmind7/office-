@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useEffectEvent, useState } from "react";
 import {
   ArrowLeft,
   LayoutGrid,
@@ -13,6 +13,7 @@ import {
   Check,
   X,
 } from "lucide-react";
+import CsvGrid, { type CsvTable } from "./CsvGrid";
 import PictureDeck, { type Surface, type Edits } from "./PictureDeck";
 import Overview, { FullscreenButton } from "./Overview";
 import { createStudio, type RhwpEditor } from "@rhwp/editor";
@@ -79,8 +80,12 @@ export default function Editor({
   const [bridge, setBridge] = useState<Window | null>(null);
   const currentSlide = useRef(0);
   const officeOrigin = "http://" + location.hostname + ":4301";
+  const [outline, setOutline] = useState<Surface | null>(null);
   const [layer, setLayer] = useState<Surface | null>(null);
   const [edits, setEdits] = useState<Edits>({});
+  const latestEdits = useRef(edits);
+  const [csv, setCsv] = useState<CsvTable | null>(null);
+  const csvRows = useRef<string[][]>([]);
   const [index, setIndex] = useState(0);
   const [present, setPresent] = useState(false);
   const goNative = useRef<number | null>(null);
@@ -95,11 +100,13 @@ export default function Editor({
     dirty.current = v;
   };
   const base = url(item);
+  // Keep the 45-second deadline while using the latest committed editor state.
+  const autoSave = useEffectEvent(() => {
+    if (dirty.current && !saving.current) void persist("save");
+  });
   useEffect(() => {
     if (!modified || !ready || progress || fault || overview) return;
-    const timer = window.setTimeout(() => {
-      if (dirty.current && !saving.current) void persist("save");
-    }, 45000);
+    const timer = window.setTimeout(autoSave, 45000);
     return () => clearTimeout(timer);
   }, [modified, ready, progress, fault, overview]);
   useEffect(() => {
@@ -170,7 +177,7 @@ export default function Editor({
     armWatchdog();
     setNotice("");
     setOpening(
-      ["ppt", "doc"].includes(item.ext)
+      ["ppt", "doc", "xls"].includes(item.ext)
         ? "최신 형식으로 변환 중…"
         : item.ext === "pptx"
           ? "슬라이드 확인 중…"
@@ -184,6 +191,16 @@ export default function Editor({
       }
     };
     const start = async () => {
+      if (item.ext === "csv") {
+        const table = await request<CsvTable>(
+          base + "/csv?rev=" + item.current,
+        );
+        if (disposed) return;
+        csvRows.current = table.rows;
+        setCsv(table);
+        ok();
+        return;
+      }
       if (han(item)) {
         rh = await createStudio(mount, {
           studioUrl: "/rhwp/",
@@ -228,21 +245,42 @@ export default function Editor({
         }
       } else {
         if (disposed) return;
-        type State = { message: string; current?: number; total?: number };
-        const status = () => request<State>(base + "/recognition");
+        type State = {
+          message: string;
+          current?: number;
+          total?: number;
+          outline?: Surface;
+        };
+        let outlined = false,
+          checking = false;
+        const status = (preview = false) =>
+          request<State>(
+            base + "/recognition" + (preview ? "?outline=true" : ""),
+          );
         const ppt = item.ext.startsWith("ppt");
         if (ppt && !plain) {
           monitor = window.setInterval(() => {
-            void status()
+            if (checking) return;
+            checking = true;
+            void status(!outlined)
               .then((r) => {
                 if (disposed || monitor === undefined || !r.total) return;
                 armWatchdog();
+                if (r.outline && !outlined) {
+                  outlined = true;
+                  setOutline(r.outline);
+                  const first = r.outline.pages.findIndex((p) => p.image);
+                  if (first >= 0) setIndex(first);
+                }
                 setOpening(
                   r.message + " · " + r.current + " / " + r.total + "장",
                 );
               })
-              .catch(() => {});
-          }, 650);
+              .catch(() => {})
+              .finally(() => {
+                checking = false;
+              });
+          }, 500);
         }
         const config = await request<{ surface?: Surface; doc?: Doc }>(
           base + "/open" + (plain ? "?plain=true" : ppt ? "?surface=true" : ""),
@@ -251,9 +289,11 @@ export default function Editor({
         clearInterval(monitor);
         monitor = undefined;
         if (disposed) return;
+        setOutline(null);
         if (config.surface && config.doc) {
           setLayer(config.surface);
           setDoc(config.doc);
+          latestEdits.current = config.surface.changes;
           setEdits(config.surface.changes);
           setMessage("원본 화질 유지 · 글자를 클릭해 수정하세요");
           ok();
@@ -325,6 +365,7 @@ export default function Editor({
       monitor = undefined;
       if (!disposed) {
         clearTimeout(watchdog);
+        setOutline(null);
         setFault(err.message);
       }
     });
@@ -358,14 +399,18 @@ export default function Editor({
     setMessage("");
     try {
       let latest = doc;
-      if (layer) {
+      if (csv || layer) {
         if (dirty.current) {
+          const content = csv ? csvRows : latestEdits;
+          const snapshot = content.current;
           latest = await request<Doc>(
-            base + "/picture?base=" + doc.current,
+            base + (csv ? "/csv?base=" : "/picture?base=") + doc.current,
             "POST",
-            edits,
+            snapshot,
           );
           setDoc(latest);
+          // A newer edit still needs its own save. Do not close or switch views.
+          if (snapshot !== content.current) return;
         }
       } else if (studio.current) {
         const rh = studio.current;
@@ -497,6 +542,7 @@ export default function Editor({
       setFault("누름틀에 입력할 수 없습니다. 본문에서 직접 편집하세요.");
     }
   }
+  const deck = layer ?? outline;
   return (
     <main className="editor">
       <header className="docbar">
@@ -526,16 +572,18 @@ export default function Editor({
                     : doc.summary.join(" · "))}
           </small>
         </div>
-        <button
-          aria-label="전체보기"
-          title="전체보기"
-          disabled={!ready || progress}
-          onClick={seeAll}
-          className="open-overview"
-        >
-          <LayoutGrid />
-          <span>전체보기</span>
-        </button>
+        {doc.ext !== "csv" && !doc.ext.startsWith("xls") && (
+          <button
+            aria-label="전체보기"
+            title="전체보기"
+            disabled={!ready || progress}
+            onClick={seeAll}
+            className="open-overview"
+          >
+            <LayoutGrid />
+            <span>전체보기</span>
+          </button>
+        )}
         {(bridge || layer) && (
           <button
             title="처음부터 슬라이드 쇼"
@@ -648,10 +696,22 @@ export default function Editor({
       )}
       <div className="workspace">
         <div className="host" ref={host}>
-          {layer && (
+          {csv && (
+            <CsvGrid
+              table={csv}
+              encoding={doc.summary[1] || csv.encoding}
+              save={() => void persist("save")}
+              update={(rows) => {
+                csvRows.current = rows;
+                changed(true);
+              }}
+            />
+          )}
+          {deck && (
             <PictureDeck
               doc={doc}
-              layer={layer}
+              pending={outline ? opening : ""}
+              layer={deck}
               values={edits}
               index={index}
               jump={setIndex}
@@ -665,10 +725,9 @@ export default function Editor({
                   void document.exitFullscreen().catch(() => {});
               }}
               update={(next) => {
-                if (!saving.current) {
-                  setEdits(next);
-                  changed(true);
-                }
+                latestEdits.current = next;
+                setEdits(next);
+                changed(true);
               }}
               office={() => void editOffice()}
             />
@@ -694,7 +753,7 @@ export default function Editor({
             </button>
           </aside>
         )}
-        {(!ready || progress) && !fault && (
+        {((!ready && !outline) || (progress && !layer && !csv)) && !fault && (
           <div className="loading" role="status">
             <LoaderCircle className="spin" />
             {progress ? "파일에 기록하는 중…" : opening || "문서를 여는 중…"}

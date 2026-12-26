@@ -10,7 +10,7 @@ import time
 
 import httpx
 
-from scripts.picture_text import ROOT, convert, vision_lines
+from scripts.picture_text import ROOT, convert, vision_lines, vision_session
 
 PORT = int(os.environ.get("MOA_PORT", "4300"))
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -51,10 +51,11 @@ def process(http, response):
         nonlocal step
         step += 1
         report("working")
-        return vision_lines(num, image, raw)
+        return vision_lines(num, image, raw, read_page)
 
     try:
-        result, _ = convert(response.content, recognize, allow_empty=True)
+        with vision_session() as read_page:
+            result, _ = convert(response.content, recognize, allow_empty=True)
         report("done" if result else "empty", result or b"")
     except Exception:  # noqa: BLE001 - report a failed file without logging document text.
         report("failed")

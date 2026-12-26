@@ -1,5 +1,5 @@
 import type { RhwpEditor } from "@rhwp/editor";
-import { type Doc, url } from "./api";
+import { type Doc, url, wait } from "./api";
 
 export type Sheet = {
   index: number;
@@ -41,11 +41,24 @@ export async function readPreview(
     }
     return result;
   }
-  const resp = await fetch(url(doc) + "/preview?rev=" + doc.current, {
-    method: "POST",
-    headers: { "X-Moa": "1" },
-    signal,
-  });
+  const preview = () =>
+    fetch(url(doc) + "/preview?rev=" + doc.current, {
+      method: "POST",
+      headers: { "X-Moa": "1" },
+      signal,
+    });
+  let resp = await preview();
+  // A closed editor can briefly occupy a render slot while the converter finishes.
+  for (
+    let n = 0;
+    n < 15 && resp.status === 503 && resp.headers.get("Retry-After") === "1";
+    n++
+  ) {
+    await resp.body?.cancel();
+    await wait(1000);
+    signal.throwIfAborted();
+    resp = await preview();
+  }
   if (!resp.ok) {
     const error = await resp.json().catch(() => null);
     throw Error(

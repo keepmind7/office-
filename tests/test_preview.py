@@ -80,6 +80,7 @@ def test_concurrent_render_limit():
         with pytest.raises(HTTPException) as exc, rendering():
             pass
         assert exc.value.status_code == 503
+        assert (exc.value.headers or {}).get("Retry-After") == "1"
     with rendering():
         pass
 

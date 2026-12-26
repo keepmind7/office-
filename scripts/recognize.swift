@@ -24,14 +24,20 @@ func recognize(_ path: String) throws -> [Line] {
     }
 }
 
+func emit(_ name: String) throws {
+    try autoreleasepool {
+        let values = try recognize(name)
+        let encoded = try JSONEncoder().encode(values)
+        FileHandle.standardOutput.write(encoded)
+        FileHandle.standardOutput.write(Data([10]))
+    }
+}
+
 do {
-    for name in CommandLine.arguments.dropFirst() {
-        try autoreleasepool {
-            let values = try recognize(name)
-            let encoded = try JSONEncoder().encode(values)
-            FileHandle.standardOutput.write(encoded)
-            FileHandle.standardOutput.write(Data([10]))
-        }
+    if CommandLine.arguments.count == 1 {
+        while let name = readLine() { try emit(name) }
+    } else {
+        for name in CommandLine.arguments.dropFirst() { try emit(name) }
     }
 } catch {
     FileHandle.standardError.write(Data("macOS Vision could not read the image: \(error)\n".utf8))

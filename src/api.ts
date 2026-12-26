@@ -24,8 +24,7 @@ export const url = (item: Doc) => "/api/files/" + item.id;
 export const download = (item: Doc, rev?: number) =>
   url(item) + "/download" + (rev === undefined ? "" : "?rev=" + rev);
 export const han = (item: Doc) => item.ext.startsWith("hw");
-export const group = (s: string) =>
-  s.startsWith("p") ? "ppt" : s.startsWith("d") ? "doc" : "hwp";
+export const group = (s: string) => s.slice(0, 3);
 export const bytes = (n: number) =>
   n < 1048576 ? Math.ceil(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
 export const date = (stamp: number) =>
@@ -40,7 +39,7 @@ export const wait = (ms: number) =>
 export async function request<T = Doc>(
   path: string,
   method = "GET",
-  body?: FormData | Record<string, string>,
+  body?: FormData | Record<string, string> | string[][],
 ): Promise<T> {
   const json = body && !(body instanceof FormData);
   const resp = await fetch(path, {
@@ -51,6 +50,10 @@ export async function request<T = Doc>(
     },
     body: json ? JSON.stringify(body) : body,
   });
+  if (resp.status === 413)
+    throw Error(
+      "한 번에 전송할 수 있는 크기를 넘었습니다. 파일이나 편집할 표의 크기를 줄여 주세요.",
+    );
   const data = await resp.json().catch(() => null);
   if (!resp.ok || !data)
     throw Error(

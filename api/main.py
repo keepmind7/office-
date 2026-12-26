@@ -10,10 +10,10 @@ from urllib.parse import quote, urlsplit
 import httpx
 import jwt
 from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import layers, recognition
+from . import csv_table, layers, recognition
 from .formats import LIMIT, inspect, require, template
 from .preview import MAX_RENDER, page_stream, ppt_pages, preview_result, rendering
 from .store import append, create, db, describe, row, version
@@ -34,6 +34,8 @@ SECRET = os.environ["JWT_SECRET"]
 HOSTS = {"localhost:4300", "127.0.0.1:4300"}
 INTERNAL = "http://app:8000/internal"
 HAN = ("hwp", "hwpx")
+OFFICE = {"docx": "word", "pptx": "slide", "xlsx": "cell"}
+LEGACY = ("ppt", "doc", "xls")
 
 
 @app.middleware("http")
@@ -181,6 +183,51 @@ def copy(id: str, rev: int, values: dict[str, str]):
     return create(
         doc["name"].rsplit(".", 1)[0][:180] + "_사본." + v["ext"], data, v["ext"]
     )
+
+
+@app.get("/api/files/{id}/csv")
+def open_csv(id: str, rev: int):
+    with db() as c:
+        require(row(c, id)["ext"] == "csv")
+        data = version(c, id, rev)["content"]
+    table = csv_table.parse(data)
+    # These are already JSON strings. Avoid a second Python traversal of every cell.
+    return JSONResponse(
+        {"rows": table.rows, "encoding": table.charset, "delimiter": table.delimiter}
+    )
+
+
+@app.post("/api/files/{id}/csv")
+def save_csv(id: str, base: int, rows: list[list[str]]):
+    with db() as c:
+        doc = row(c, id)
+        require(doc["ext"] == "csv")
+        if doc["current"] != base:
+            raise HTTPException(
+                409,
+                "다른 창에서 새 버전을 저장했습니다. 현재 내용을 복사한 뒤 문서를 다시 열어 주세요.",
+            )
+        source = version(c, id, base)["content"]
+    table = csv_table.parse(source)
+    del source
+    data = table.encode(rows)
+    del table
+    summary = None
+    if data is not None:
+        require(len(data) <= LIMIT, "저장할 CSV가 50MB를 넘습니다.")
+        check = csv_table.parse(data)
+        require(
+            check.rows == rows, "저장 후 열 구성이 바뀝니다. 구분 기호를 확인해 주세요."
+        )
+        summary = check.summary
+    with db(True) as c:
+        if row(c, id)["current"] != base:
+            raise HTTPException(
+                409, "다른 창에서 새 버전을 저장했습니다. 다른 창의 내용을 확인하세요."
+            )
+        if data is not None:
+            append(c, id, data, "csv", "CSV 편집", summary)
+        return describe(c, row(c, id))
 
 
 @app.post("/api/files/{id}/han")
@@ -331,7 +378,7 @@ def session(id: str, request: Request, plain: bool = False, surface: bool = Fals
     with db(True) as c:
         doc = row(c, id)
         ext = doc["ext"]
-        require(ext not in HAN)
+        require(ext in OFFICE or ext in LEGACY)
         if doc["state"] == "preparing":
             raise HTTPException(
                 409, "이미 이 파일을 준비하고 있습니다. 잠시 뒤 다시 열어 주세요."
@@ -347,7 +394,7 @@ def session(id: str, request: Request, plain: bool = False, surface: bool = Fals
             )
     base = f"{INTERNAL}/{id}/{cap}"
     try:
-        if ext in ("ppt", "doc"):
+        if ext in LEGACY:
             params = {
                 "key": key,
                 "filetype": ext,
@@ -405,7 +452,7 @@ def session(id: str, request: Request, plain: bool = False, surface: bool = Fals
         "width": "100%",
         "height": "100%",
         "type": "desktop",
-        "documentType": "word" if ext == "docx" else "slide",
+        "documentType": OFFICE[ext],
         "document": {
             "fileType": ext,
             "key": key,
@@ -455,7 +502,7 @@ def force(id: str):
     with db(True) as c:
         doc = row(c, id)
         key = doc["session"]
-        require(key and doc["ext"] in ("docx", "pptx"), "편집기를 다시 열어 주세요.")
+        require(key and doc["ext"] in OFFICE, "편집기를 다시 열어 주세요.")
         if doc["state"] == "saving":
             return {"wait": True}
         c.execute("update docs set state='saving',request=? where id=?", (req, id))

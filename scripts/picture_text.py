@@ -2,11 +2,13 @@
 
 import io
 import json
+import select
 import subprocess
 import tempfile
-from collections import Counter
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+from statistics import median_low
 from zipfile import ZipFile
 
 from lxml import etree as ET
@@ -167,7 +169,32 @@ def convert(data, recognize, *, allow_empty=False):
     return result.getvalue(), counts
 
 
-def vision_lines(num, image, raw):
+@contextmanager
+def vision_session():
+    """Reuse one Vision process per deck, with a deadline for each page."""
+    binary = ROOT / ".cache" / "moa-recognize"
+    with subprocess.Popen(
+        [str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as worker:
+
+        def recognize(path):
+            worker.stdin.write((str(path) + "\n").encode())
+            worker.stdin.flush()
+            if not select.select([worker.stdout], [], [], 90)[0]:
+                raise TimeoutError("글자 인식 시간 초과")
+            return worker.stdout.readline()
+
+        try:
+            yield recognize
+        finally:
+            worker.stdin.close()
+            try:
+                worker.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+
+
+def vision_lines(num, image, raw, recognize=None):
     """Run the bundled macOS Vision front end on a local temporary image."""
     binary = ROOT / ".cache" / "moa-recognize"
     with tempfile.TemporaryDirectory() as folder:
@@ -176,7 +203,9 @@ def vision_lines(num, image, raw):
         )
         input_file.write_bytes(raw)
         rows = json.loads(
-            subprocess.check_output([str(binary), str(input_file)], timeout=90)
+            recognize(input_file)
+            if recognize
+            else subprocess.check_output([str(binary), str(input_file)], timeout=90)
         )
     rgb = image.convert("RGB")
     w, h = image.size
@@ -193,7 +222,11 @@ def vision_lines(num, image, raw):
             continue
         pixels = rgb.crop((x0, y0, x1, y1))
         border = [rgb.getpixel((k, yy)) for yy in (y0, y1 - 1) for k in range(x0, x1)]
-        bg = Counter(border).most_common(1)[0][0]
+        # A thin rule or repeated JPEG artifact should not dominate a noisy border.
+        border.extend(
+            rgb.getpixel((xx, k)) for k in range(y0, y1) for xx in (x0, x1 - 1)
+        )
+        bg = tuple(median_low(channel) for channel in zip(*border))
 
         def contrast(c, bg=bg):
             return max(abs(a - b) for a, b in zip(c, bg))

@@ -11,8 +11,10 @@ import olefile
 from fastapi import HTTPException
 from lxml import etree as ET
 
+from . import csv_table
+
 LIMIT = 50 * 1024 * 1024
-FORMATS = {"ppt", "pptx", "doc", "docx", "hwp", "hwpx"}
+FORMATS = {"ppt", "pptx", "doc", "docx", "hwp", "hwpx", "xls", "xlsx", "csv"}
 BAD = "문서 구조가 손상됐거나 확장자가 실제 형식과 다릅니다."
 BLOCKED = "암호·배포용 보호·매크로 또는 실행 개체가 있는 문서는 열 수 없습니다."
 
@@ -31,11 +33,17 @@ def xml(b):
 
 
 def inspect(data, ext):
-    require(ext in FORMATS, "PPT, PPTX, DOC, DOCX, HWP, HWPX 중 하나를 선택하세요.")
+    require(
+        ext in FORMATS,
+        "PPT, PPTX, DOC, DOCX, HWP, HWPX, XLS, XLSX, CSV 중 하나를 선택하세요.",
+    )
+    if ext == "csv":
+        require(len(data) <= LIMIT, "파일 크기는 50MB 이하로 선택하세요.")
+        return csv_table.parse(data).summary
     require(0 < len(data) <= LIMIT, "파일이 비어 있거나 50MB를 넘습니다.")
     try:
         buf = io.BytesIO(data)
-        if ext in ("hwp", "ppt", "doc") or olefile.isOleFile(data):
+        if ext in ("hwp", "ppt", "doc", "xls") or olefile.isOleFile(data):
             with olefile.OleFileIO(buf) as ole:
                 names = {p.casefold() for row in ole.listdir() for p in row}
                 require(
@@ -45,6 +53,7 @@ def inspect(data, ext):
                             "encryptioninfo",
                             "vba",
                             "_vba_project",
+                            "_vba_project_cur",
                             "macros",
                             "scriptsource",
                             "package",
@@ -52,6 +61,9 @@ def inspect(data, ext):
                     ),
                     BLOCKED,
                 )
+                if ext == "xls":
+                    require(ole.exists("Workbook") or ole.exists("Book"))
+                    return ["열면 XLSX로 변환"]
                 if ext == "hwp":
                     require(ole.exists("FileHeader") and ole.exists("DocInfo"))
                     header = ole.openstream("FileHeader").read(40)
@@ -93,7 +105,7 @@ def inspect(data, ext):
                 require(
                     not item.flag_bits & 1
                     and not re.search(
-                        r"vbaproject|activex/|oleobject\d*\.bin|(?:^|/)scripts/.+\.js$|\.(exe|cmd|vbs|bat|scr)$",
+                        r"vbaproject|activex/|xl/(?:macrosheets|externallinks)/|oleobject\d*\.bin|(?:^|/)scripts/.+\.js$|\.(exe|cmd|vbs|bat|scr)$",
                         n,
                     ),
                     BLOCKED,
@@ -141,6 +153,18 @@ def inspect(data, ext):
                     f"표 {len(root.findall('.//{*}tbl'))}개",
                     f"그림 {len(root.findall('.//{*}drawing'))}개",
                 ]
+            if ext == "xlsx":
+                root = xml(z.read("xl/workbook.xml"))
+                require(ET.QName(root).localname == "workbook")
+                sheets = root.findall("./{*}sheets/{*}sheet")
+                require(
+                    sheets
+                    and any(
+                        n.startswith("xl/worksheets/") and n.endswith(".xml")
+                        for n in names
+                    )
+                )
+                return [f"시트 {len(sheets)}개"]
             require(ext == "pptx")
             root = xml(z.read("ppt/presentation.xml"))
             require(ET.QName(root).localname == "presentation")

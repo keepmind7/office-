@@ -274,3 +274,296 @@ def test_picture_slide_auto_edit(monkeypatch):
     assert calls == [2]
     for url in (path, repeated):
         assert client.delete(url).status_code == 200
+
+
+@pytest.fixture
+def picture_doc(monkeypatch):
+    import io
+    from random import Random
+
+    from PIL import Image, ImageFont
+
+    from api import recognition
+    from scripts.picture_text import convert
+
+    deck = Presentation()
+    for i in range(3):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        image = io.BytesIO()
+        Image.frombytes("L", (640, 480), Random(i).randbytes(640 * 480)).save(
+            image, "PNG"
+        )
+        slide.shapes.add_picture(image, 0, 0, deck.slide_width, deck.slide_height)
+    buf = io.BytesIO()
+    deck.save(buf)
+    source = buf.getvalue()
+    line = {"text": "title", "box": (10, 20, 300, 75), "fg": "000000", "bg": "FFFFFF"}
+    monkeypatch.setattr(
+        "scripts.picture_text.face", lambda bold: ImageFont.load_default()
+    )
+
+    def recognize(doc, data, count):
+        return convert(data, lambda *_: [line])[0]
+
+    monkeypatch.setattr(recognition, "run", recognize)
+    doc = client.post("/api/files", files={"file": ("slides.pptx", source)}).json()
+    url = "/api/files/" + doc["id"]
+    yield url, doc["id"], source
+    assert client.delete(url).is_success
+
+
+def test_compact_picture_history(picture_doc):
+    from api.store import db
+
+    url, doc, original = picture_doc
+    surface = client.post(url + "/open?surface=true").json()["surface"]
+    a, b = [p["lines"][0]["key"] for p in surface["pages"][:2]]
+    for i, edits in enumerate(
+        [{a: "첫 제목"}, {a: "다음 제목", b: "둘째 장"}, {b: "둘째 장"}, {}]
+    ):
+        assert (
+            client.post(url + f"/picture?base={i}", json=edits).json()["current"]
+            == i + 1
+        )
+    with db() as c:
+        stored = c.execute(
+            "select sum(length(content)) from versions where doc=?", (doc,)
+        ).fetchone()[0]
+        assert stored < len(original) * 1.1
+        # Replacing the active OCR layout must not change old downloads.
+        c.execute("delete from picture_maps where doc=?", (doc,))
+    for rev, texts in enumerate(
+        [[], ["첫 제목"], ["다음 제목", "둘째 장"], ["둘째 장"], []]
+    ):
+        data = client.get(url + f"/download?rev={rev}").content
+        assert [f["text"] for f in template(data, "pptx")] == texts
+        if not texts:
+            assert data == original
+    copy = client.post(url + "/copy?rev=2", json={}).json()
+    copyurl = "/api/files/" + copy["id"]
+    assert len(client.get(copyurl + "/fields?rev=0").json()) == 2
+    client.delete(copyurl)
+
+
+def test_image_requests_do_not_read_entire_deck(picture_doc, monkeypatch):
+    from api import layers
+
+    url, _doc, original = picture_doc
+    client.post(url + "/open?surface=true").raise_for_status()
+    import io
+    from zipfile import ZipFile
+
+    with ZipFile(io.BytesIO(original)) as archive:
+        raw = archive.read("ppt/media/image1.png")
+    monkeypatch.setattr(
+        layers,
+        "version",
+        lambda *_: pytest.fail("loaded whole presentation"),
+        raising=False,
+    )
+    assert client.get(url + "/picture/0?base=0").content == raw
+    assert client.get(url + "/picture/0?base=1").status_code == 422
+    assert client.get(url + "/picture/3?base=0").status_code == 422
+
+
+def test_read_picture_during_recognition(picture_doc, monkeypatch):
+    import io
+    from zipfile import ZipFile
+
+    from api import recognition
+
+    url, doc, original = picture_doc
+    task = recognition.Task(doc, original, 3)
+    monkeypatch.setitem(recognition.jobs, doc, task)
+    state = client.get(url + "/recognition?outline=true").json()
+    assert state.get("outline"), (
+        "The opening screen must show the original before OCR finishes"
+    )
+    assert len(state["outline"]["pages"]) == 3
+    assert not state["outline"]["pages"][0]["lines"]
+    assert "outline" not in client.get(url + "/recognition").json()
+    with ZipFile(io.BytesIO(original)) as z:
+        assert client.get(url + "/recognition/slide/1").content == z.read(
+            "ppt/media/image2.png"
+        )
+    assert client.get(url + "/recognition/slide/-1").status_code == 422
+    assert client.get(url + "/recognition/slide/3").status_code == 422
+    assert len(client.get(url + "/versions").json()) == 1
+    del recognition.jobs[doc]
+    assert client.get(url + "/recognition/slide/0").status_code == 404
+
+
+def test_wide_bold_text_fits_its_mask():
+    from api.layers import fitted_size
+    from scripts.picture_text import face
+
+    if not Path(".cache/fonts/Pretendard-Bold.ttf").exists():
+        pytest.skip("installed presentation font required")
+    line = {"bold": True, "rect": [0, 0, 1000000, 300000], "size": 300000}
+    for text in ["WWWWWW", "한글과 WWW", "Moa Office 2026", "모아 오피스"]:
+        size = fitted_size(line, text) * 127
+        width = face(True).getlength(text) * size / 100
+        assert width <= 1000000 and width >= 880000
+
+
+def test_export_preserves_unmodified_compressed_streams():
+    import io
+    import zipfile
+
+    from api.store import assemble
+
+    source, patch = io.BytesIO(), io.BytesIO()
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        z.comment = b"original"
+        z.writestr("ppt/media/image1.jpeg", b"large" * 15000)
+        z.writestr("ppt/slides/slide1.xml", b"<old/>")
+        z.writestr("ppt/media/image2.jpeg", b"second" * 15000)
+    with zipfile.ZipFile(patch, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("ppt/slides/slide1.xml", b"<new/>")
+    result = assemble(source.getvalue(), patch.getvalue())
+    with (
+        zipfile.ZipFile(io.BytesIO(result)) as edited,
+        zipfile.ZipFile(source) as initial,
+    ):
+        assert edited.testzip() is None
+        assert edited.read("ppt/slides/slide1.xml") == b"<new/>"
+        assert initial.namelist() == edited.namelist()
+        for name in ("ppt/media/image1.jpeg", "ppt/media/image2.jpeg"):
+            assert (
+                initial.getinfo(name).compress_size
+                == edited.getinfo(name).compress_size
+            )
+        assert edited.comment == b"original"
+
+
+def test_sheet_session_and_save(monkeypatch):
+    import io
+    from urllib.parse import urlsplit
+
+    from sheet_fixtures import book
+
+    from api import main
+
+    before, after = io.BytesIO(), io.BytesIO()
+    book(before)
+    book(after, "편집 완료")
+    uploaded = client.post(
+        "/api/files", files={"file": ("보고서.XLSX", before.getvalue())}
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    doc = uploaded.json()
+    assert "시트 2개" in doc["summary"]
+    path = "/api/files/" + doc["id"]
+    config = client.post(path + "/open").json()
+    assert config["documentType"] == "cell"
+    assert config["document"]["fileType"] == "xlsx"
+    assert not config["editorConfig"]["customization"]["macros"]
+    callback = urlsplit(config["editorConfig"]["callbackUrl"]).path
+    monkeypatch.setattr(main, "service", lambda *args: {"error": 0})
+    assert client.post(path + "/save").json() == {"wait": True}
+    monkeypatch.setattr(main, "result_bytes", lambda _: after.getvalue())
+    payload = {
+        "key": config["document"]["key"],
+        "status": 6,
+        "url": "http://docs/cache/files/check",
+    }
+    result = client.post(
+        callback,
+        json=payload,
+        headers={"Authorization": "Bearer " + main.sign({"payload": payload})},
+    )
+    assert result.json() == {"error": 0}
+    assert client.get(path + "/download?rev=0").content == before.getvalue()
+    assert client.get(path + "/download").content == after.getvalue()
+    assert client.delete(path).is_success
+
+
+@pytest.mark.parametrize(
+    "encoding,delim",
+    [("utf-8-sig", ","), ("cp949", ";"), ("utf-16", "\t"), ("utf-8", ",")],
+)
+def test_csv_roundtrip_and_conflict(encoding, delim):
+    import csv
+    import io
+
+    source = f'코드{delim}메모{delim}결과\r\n00123{delim}"가{delim}나\n다"{delim}=1+1\r\n비어 있음{delim}{delim}\r\n'.encode(
+        encoding
+    )
+    uploaded = client.post("/api/files", files={"file": ("연습.csv", source)})
+    assert uploaded.status_code == 200, uploaded.text
+    url = "/api/files/" + uploaded.json()["id"]
+    assert client.post(url + "/open").status_code == 422
+    sheet = client.get(url + "/csv?rev=0").json()
+    assert sheet["delimiter"] == delim
+    rows = sheet["rows"]
+    assert rows == [
+        ["코드", "메모", "결과"],
+        ["00123", "가" + delim + "나\n다", "=1+1"],
+        ["비어 있음", "", ""],
+    ]
+    assert client.post(url + "/csv?base=0", json=rows).json()["current"] == 0
+    rows[1][1] = '한글 "수정"\n다음 줄'
+    rows.append(["00000", "값", ""])
+    assert client.post(url + "/csv?base=0", json=rows).json()["current"] == 1
+    assert client.post(url + "/csv?base=0", json=rows).status_code == 409
+    assert client.get(url + "/download?rev=0").content == source
+    output = client.get(url + "/download").content
+    assert output.decode(encoding).endswith("\r\n")
+    assert (
+        list(
+            csv.reader(
+                io.StringIO(output.decode(encoding), newline=""), delimiter=delim
+            )
+        )
+        == rows
+    )
+    assert client.get(url + "/csv?rev=1").json()["rows"] == rows
+    assert client.delete(url).is_success
+
+
+def test_invalid_sheets_and_csv():
+    import io
+    from zipfile import ZipFile
+
+    from sheet_fixtures import book
+
+    bad = io.BytesIO()
+    book(bad)
+    with ZipFile(bad, "a") as z:
+        z.writestr("xl/vbaProject.bin", b"invalid")
+    for name, data in [
+        ("bad.xlsx", bad.getvalue()),
+        ("bad.xls", b"no"),
+        ("bad.csv", b"text\x00bad"),
+        ("bad.csv", b'one,"two'),
+        ("bad.xlsx", (work / "test.docx").read_bytes()),
+    ]:
+        assert (
+            client.post("/api/files", files={"file": (name, data)}).status_code == 422
+        )
+
+
+def test_csv_quoted_punctuation_and_single_column_edits():
+    from api import csv_table
+
+    table = csv_table.parse(b'1,"red;green;blue"\r\n2,"x;y;z"\r\n')
+    assert table.rows == [["1", "red;green;blue"], ["2", "x;y;z"]]
+    single = csv_table.parse(b"code\nabc")
+    changed = [["code"], ["a|b;c"]]
+    assert csv_table.parse(single.encode(changed)).rows == changed
+    mixed = csv_table.parse(b'1,"two\nlines"\r\n3,four')
+    assert (
+        mixed.encode([["1", "two\nlines"], ["3", "FOUR"]])
+        == b'1,"two\nlines"\r\n3,FOUR'
+    )
+
+
+def test_csv_excel_directive_charset_fallback_and_empty_file():
+    from api import csv_table
+
+    table = csv_table.parse("sep=;\r\n코드;이름\r\n001;한글".encode("cp949"))
+    rows = [["코드", "이름"], ["001", "한글🌿"]]
+    output = table.encode(rows)
+    assert output.startswith(b"\xef\xbb\xbfsep=;\r\n")
+    assert csv_table.parse(output).rows == rows
+    assert csv_table.parse(b"").encode([["새 셀"]]) == "새 셀".encode()

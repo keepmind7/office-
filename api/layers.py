@@ -5,16 +5,19 @@ import json
 import unicodedata
 import zipfile
 from copy import deepcopy
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Response
 from lxml import etree as ET
 
-from .formats import inspect, require
+from .formats import LIMIT, require
 from .preview import ppt_pages
 from .slide_images import A, P, picture_slides, read
-from .store import append, db, describe, row, version
+from .store import append_picture, db, describe, parts, row
 
 router = APIRouter()
+# Advance widths in em from the bundled Pretendard hmtx table: ASCII 32–126, then 가.
+WIDTHS = json.loads(Path(__file__).with_name("pretendard.json").read_text())
 
 
 def coords(shape):
@@ -136,9 +139,12 @@ def image(id: str, index: int, base: int):
         require(mapping)
         pages = json.loads(mapping["layout"])
         require(0 <= index < len(pages) and pages[index]["image"])
-        source = version(c, id, base)
-    with zipfile.ZipFile(io.BytesIO(source["content"])) as z:
-        raw = z.read(pages[index]["media"])
+        with parts(c, id, base) as z:
+            raw = z.read(pages[index]["media"])
+    return picture_response(raw)
+
+
+def picture_response(raw):
     require(raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")))
     return Response(
         raw, media_type="image/png" if raw.startswith(b"\x89") else "image/jpeg"
@@ -147,12 +153,18 @@ def image(id: str, index: int, base: int):
 
 def fitted_size(line, value):
     # Constrain the replacement to its source rectangle even in viewers without autofit.
-    width = sum(
-        1.0
-        if unicodedata.east_asian_width(c) in ("W", "F")
-        else (0.33 if c.isspace() else 0.65)
-        for c in value
-        if not unicodedata.combining(c)
+    widths = WIDTHS["Bold" if line["bold"] else "Regular"]
+    width = (
+        sum(
+            widths[ord(c) - 32]
+            if 32 <= ord(c) <= 126
+            else widths[-1]
+            if "가" <= c <= "힣"
+            else 1.0
+            for c in value
+            if not unicodedata.category(c).startswith("M")
+        )
+        * 1.02
     )
     return max(
         100,
@@ -163,12 +175,14 @@ def fitted_size(line, value):
     )
 
 
-def render(source, pack, layout, changes):
+def render_patch(src, pack, layout, changes):
     if not changes:
-        return source
-    changed = {}
+        return b"", 0
+    out = io.BytesIO()
+    delta = 0
+    expanded = sum(e.file_size for e in src.infolist())
     with (
-        zipfile.ZipFile(io.BytesIO(source)) as src,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst,
         zipfile.ZipFile(io.BytesIO(pack)) as masks,
     ):
         for page in layout:
@@ -202,19 +216,16 @@ def render(source, pack, layout, changes):
             ext = tree.find(P + "extLst")
             idx = len(tree) if ext is None else tree.index(ext)
             tree[idx:idx] = covers + boxes
-            changed[path] = ET.tostring(
+            data = ET.tostring(
                 root, xml_declaration=True, encoding="UTF-8", standalone=True
             )
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as dst:
-            for entry in src.infolist():
-                dst.writestr(
-                    entry,
-                    changed[entry.filename]
-                    if entry.filename in changed
-                    else src.read(entry),
-                )
-    return out.getvalue()
+            old = src.getinfo(path)
+            expanded += len(data) - old.file_size
+            require(len(data) <= 32 * 1024**2, "슬라이드 내용이 너무 큽니다.")
+            dst.writestr(path, data, compress_type=old.compress_type)
+            delta += dst.getinfo(path).compress_size - old.compress_size
+    require(expanded <= 250 * 1024**2, "압축 해제 한도를 초과했습니다.")
+    return out.getvalue(), delta
 
 
 @router.post("/api/files/{id}/picture")
@@ -223,10 +234,6 @@ def save(id: str, base: int, values: dict[str, str]):
         layer = get(c, id, base)
         if not layer or row(c, id)["current"] != base:
             raise HTTPException(409, "다른 버전이 저장됐습니다. 다시 열어 주세요.")
-        pack = c.execute(
-            "select template from picture_maps where doc=?", (id,)
-        ).fetchone()[0]
-        original = version(c, id, layer["base"])
     known = {line["key"]: line["text"] for p in layer["pages"] for line in p["lines"]}
     require(values.keys() <= known.keys())
     changes = {k: v for k, v in values.items() if v != known[k]}
@@ -238,8 +245,20 @@ def save(id: str, base: int, values: dict[str, str]):
         ),
         "한 줄에 1,500자까지 입력할 수 있습니다.",
     )
-    data = render(original["content"], pack, layer["pages"], changes)
-    summary = inspect(data, "pptx")
+    if changes != layer["changes"]:
+        with db() as c:
+            source = c.execute(
+                """select m.template, v.size from picture_maps m join versions v
+                on v.doc=m.doc and v.rev=m.base where m.doc=? and m.rev=?""",
+                (id, base),
+            ).fetchone()
+            if not source:
+                raise HTTPException(409, "다른 버전이 저장됐습니다. 다시 열어 주세요.")
+            with parts(c, id, layer["base"]) as src:
+                patch, delta = render_patch(
+                    src, source["template"], layer["pages"], changes
+                )
+            require(source["size"] + delta <= LIMIT, "편집본 크기가 50MB를 넘습니다.")
     with db(True) as c:
         current = row(c, id)
         require(
@@ -248,9 +267,9 @@ def save(id: str, base: int, values: dict[str, str]):
         )
         if changes != layer["changes"]:
             label = f"그림 글자 {len(changes)}곳 수정" if changes else "그림 원본 복원"
-            append(c, id, data, "pptx", label, summary + [label])
+            rev = append_picture(c, current, layer["base"], patch, label, delta)
             c.execute(
                 "update picture_maps set rev=?,changes=? where doc=?",
-                (row(c, id)["current"], json.dumps(changes), id),
+                (rev, json.dumps(changes, ensure_ascii=False), id),
             )
         return describe(c, row(c, id))
